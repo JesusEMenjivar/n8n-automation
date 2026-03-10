@@ -1,0 +1,278 @@
+{
+  "name": "Daily CVE Reporter",
+  "nodes": [
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "triggerAtHour": 9
+            }
+          ]
+        }
+      },
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.3,
+      "position": [
+        0,
+        0
+      ],
+      "id": "890730e3-fc22-479d-80a0-c3966098ca3a",
+      "name": "Schedule Trigger"
+    },
+    {
+      "parameters": {
+        "url": "https://services.nvd.nist.gov/rest/json/cves/2.0",
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "pubStartDate",
+              "value": "={{ $json.windowStart }}"
+            },
+            {
+              "name": "pubEndDate",
+              "value": "={{ $json.windowEnd }}"
+            },
+            {
+              "name": "startIndex",
+              "value": "={{$json.startIndex}}"
+            },
+            {
+              "name": "resultsPerPage",
+              "value": "={{$json.resultsPerPage}}"
+            }
+          ]
+        },
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "apiKey",
+              "value": "YOUR_NVD_API_KEY"
+            }
+          ]
+        },
+        "options": {
+          "allowUnauthorizedCerts": false,
+          "response": {
+            "response": {
+              "responseFormat": "json"
+            }
+          }
+        }
+      },
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.3,
+      "position": [
+        624,
+        0
+      ],
+      "id": "bf0ebc23-05fa-473e-aa9b-2a0af10bd06d",
+      "name": "Fetch CVEs (NVD)"
+    },
+    {
+      "parameters": {
+        "jsCode": "const vulns = $json.vulnerabilities || [];\n\nconst out = vulns\n  .map(v => v.cve)\n  .filter(cve => cve?.id)\n  // remove noise\n  .filter(cve => ![\"Rejected\", \"Deferred\"].includes(cve.vulnStatus))\n  .map(cve => {\n    const descs = cve.descriptions || [];\n    const en = descs.find(d => d.lang === \"en\");\n    const description = (en?.value || descs[0]?.value || \"\").trim();\n\n    return {\n      cveId: cve.id,\n      published: cve.published,\n      lastModified: cve.lastModified,\n      vulnStatus: cve.vulnStatus,\n      description,\n      references: (cve.references || []).map(r => r.url).filter(Boolean)\n    };\n  });\n\nreturn out.map(x => ({ json: x }));\n"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        832,
+        0
+      ],
+      "id": "870f284e-4924-43dc-bd0e-f887f36bbab3",
+      "name": "Filter CVEs"
+    },
+    {
+      "parameters": {
+        "jsCode": "// Pull window metadata from the Window Builder node (Run Once for All Items safe)\nconst meta = $node[\"Window Builder\"].json;\n\nconst reportDate = meta.reportDate;       // e.g., 2026-01-15\nconst generatedAt = meta.generatedAt;     // e.g., 2026-01-16T09:00:00.000Z\nconst windowStart = meta.windowStart;     // e.g., 2026-01-15T00:00:00.000Z\nconst windowEnd = meta.windowEnd;         // e.g., 2026-01-16T00:00:00.000Z\n\nlet md = `---\ntype: cve-report\nreportDate: ${reportDate}\ngeneratedAt: ${generatedAt}\nwindowStart: ${windowStart}\nwindowEnd: ${windowEnd}\ntimezone: UTC\nsource: nvd\nautomation: n8n\ntags:\n  - security\n  - cve\n  - daily-report\n---\n\n## Report Scope\nThis report includes CVEs that:\n- Are Published and Received by NVD\n- Represent actionable security vulnerabilities\n\nExcluded:\n- Informational CVEs\n- CNA-disputed or non-security records\n- CVEs explicitly marked as “not a vulnerability”\n\n# Daily CVE Report — ${reportDate}\n\n**Published Window (UTC):** \\`${windowStart}\\` → \\`${windowEnd}\\`\n\n## Summary\n- Total CVEs: ${items.length}\n\n---\n`;\n\nfor (const item of items) {\n  const cveId = item.json.cveId || item.json.id || \"UNKNOWN-CVE\";\n  const status = item.json.vulnStatus || \"Unknown\";\n  const published = item.json.published || \"Unknown\";\n  const lastModified = item.json.lastModified || \"Unknown\";\n  const desc = item.json.description || \"No description\";\n  const refs = Array.isArray(item.json.references) ? item.json.references : [];\n\n  md += `\n\n---\n\n## ${cveId}\n\n**Status:** ${status}  \n**Published:** ${published}  \n**Last Modified:** ${lastModified}\n\n### Description\n${desc}\n\n### References\n${refs.length ? refs.map(r => `- ${r}`).join(\"\\n\") : \"- None\"}\n\n`;\n}\n\n// Use reportDate for filename so it matches \"yesterday\"\nreturn [\n  {\n    json: {\n      filename: `${reportDate}.md`,\n      content: md\n    }\n  }\n];\n"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1040,
+        0
+      ],
+      "id": "d70c52af-efb0-4d4e-9f90-d808e110aa85",
+      "name": "Markdown Generator"
+    },
+    {
+      "parameters": {
+        "operation": "toText",
+        "sourceProperty": "content",
+        "options": {
+          "encoding": "utf8",
+          "fileName": "={{$json.filename}}"
+        }
+      },
+      "type": "n8n-nodes-base.convertToFile",
+      "typeVersion": 1.1,
+      "position": [
+        1232,
+        0
+      ],
+      "id": "c4c6f106-58d7-4449-9dd0-12aba7fc17e6",
+      "name": "Convert to File"
+    },
+    {
+      "parameters": {
+        "operation": "write",
+        "fileName": "=C:\\Projects\\secops\\obsidian-vault\\CVE-Daily\\{{$binary.data.fileName}}",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.readWriteFile",
+      "typeVersion": 1,
+      "position": [
+        1440,
+        0
+      ],
+      "id": "7b3355b9-b57a-4088-839a-4b2d3b99b5aa",
+      "name": "Read/Write Files from Disk"
+    },
+    {
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {
+              "id": "03d6f917-7dbf-472d-8d98-92adaebfc660",
+              "name": "=reportDate",
+              "value": "={{ $now.toUTC().minus({ days: 1 }).toFormat('yyyy-LL-dd') }}\n",
+              "type": "string"
+            },
+            {
+              "id": "84cb0310-da07-47f6-83fd-833d70958c69",
+              "name": "=pubEndDate",
+              "value": "={{ $now.toUTC().startOf(\"day\").toISO() }}",
+              "type": "string"
+            },
+            {
+              "id": "3e913d4f-d6bd-4181-823b-144ae382d3c8",
+              "name": "=pubStartDate",
+              "value": "={{ $now.toUTC().minus({ days: 1 }).startOf(\"day\").toISO() }}",
+              "type": "string"
+            },
+            {
+              "id": "371e9422-1c72-4038-8420-434813efe75e",
+              "name": "startIndex",
+              "value": 0,
+              "type": "number"
+            },
+            {
+              "id": "513f9bee-668d-4029-9319-80f101076ee6",
+              "name": "resultsPerPage",
+              "value": 2000,
+              "type": "number"
+            },
+            {
+              "id": "789aaede-2275-4ad8-a76c-0423baafae87",
+              "name": "windowEnd",
+              "value": "={{ $now.toUTC().startOf('day').toISO() }}",
+              "type": "string"
+            },
+            {
+              "id": "bf7ac5ef-3fdf-45f2-99c8-af9e0c7d3b95",
+              "name": "windowStart",
+              "value": "={{ $now.toUTC().startOf('day').minus({ days: 1 }).toISO() }}",
+              "type": "string"
+            },
+            {
+              "id": "85a3154f-d527-460d-8434-b443f64f725e",
+              "name": "generate",
+              "value": "={{ $now.toUTC().toISO() }}",
+              "type": "string"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        208,
+        0
+      ],
+      "id": "bde1ae37-d3b3-4c7b-9c27-95b7a7034aa2",
+      "name": "Window Builder"
+    }
+  ],
+  "pinData": {},
+  "connections": {
+    "Schedule Trigger": {
+      "main": [
+        [
+          {
+            "node": "Window Builder",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Fetch CVEs (NVD)": {
+      "main": [
+        [
+          {
+            "node": "Filter CVEs",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Filter CVEs": {
+      "main": [
+        [
+          {
+            "node": "Markdown Generator",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Markdown Generator": {
+      "main": [
+        [
+          {
+            "node": "Convert to File",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Convert to File": {
+      "main": [
+        [
+          {
+            "node": "Read/Write Files from Disk",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Window Builder": {
+      "main": [
+        [
+          {
+            "node": "Fetch CVEs (NVD)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "versionId": "YOUR_VERSION_ID",
+  "meta": {
+    "instanceId": "YOUR_N8N_INSTANCE_ID"
+  },
+  "id": "YOUR_WORKFLOW_ID",
+  "tags": []
+}
